@@ -1,0 +1,117 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>YELDOD33’s motion blur</title>
+<meta name="claude:search" content="YELDOD33’s motion blur adds motion-tracked blur to videos, similar to pixel motion blur. A blue video tool: import several clips, set blur strength for all or each one, preview, and export MP4 up to 4K.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#e8f1ff;--card:#fff;--soft:#d6e6ff;--ink:#0b1f4d;--line:#b3cdf7;--hi:#1558e8;--on:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#07122e;--card:#0f2150;--soft:#173070;--ink:#e6efff;--line:#2a4a96;--hi:#6ea8ff;--on:#04102b;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#07122e;--card:#0f2150;--soft:#173070;--ink:#e6efff;--line:#2a4a96;--hi:#6ea8ff;--on:#04102b;color-scheme:dark}
+*{box-sizing:inherit}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+header{background:linear-gradient(100deg,#0a2a7a,#1558e8 60%,#59b4ff);color:#fff;border-radius:20px;padding:28px 20px}
+h1{font-size:1.9rem;line-height:1.15;margin:0;font-weight:800;text-shadow:10px 0 8px #ffffff66,20px 0 14px #ffffff40}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:12px 0}
+button,select{font:inherit;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--soft);color:var(--ink)}
+.pick{display:block;text-align:center;font-weight:700;border:2px dashed var(--hi);border-radius:16px;padding:20px;margin:12px 0;background:var(--card)}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}.pick:focus-within{outline:3px solid var(--hi)}
+.go{background:var(--hi);border-color:var(--hi);color:var(--on);font-weight:700;width:100%;font-size:1.1rem}
+label{display:block;margin:10px 0}.row{display:flex;gap:10px}.row label{flex:1}select{width:100%}
+input[type=range]{width:100%;height:32px;accent-color:var(--hi)}input[type=checkbox]{width:20px;height:20px;accent-color:var(--hi);vertical-align:-4px;margin-right:6px}
+#bv{float:right;font-size:1.6rem;color:var(--hi)}
+canvas{display:block;width:100%;max-height:55vh;object-fit:contain;background:#020817;border-radius:12px}
+ul{padding:0;margin:0}li{display:flex;gap:8px;margin:8px 0}li button:first-child{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.on{border:2px solid var(--hi)}
+#stop{width:100%;margin-top:8px}#msg{text-align:center}[hidden]{display:none!important}
+</style></head><body><main>
+<header><h1>YELDOD33’s motion blur</h1></header>
+<label class="pick">Import videos<input id="file" type="file" accept="video/*" multiple></label>
+<ul id="list"></ul>
+<div id="ed" hidden>
+<section><canvas id="cv"></canvas>
+<label>Preview position<input id="pos" type="range" min="0" max="1" step="0.001" value="0.3"></label>
+<label><input id="orig" type="checkbox">Show original</label></section>
+<section><label>Blur intensity <b id="bv"></b><input id="blur" type="range" min="0" max="100" step="1"></label>
+<label><input id="same" type="checkbox" checked>Same settings for all videos</label>
+<div class="row"><label>Export size<select id="size"><option value="3840">4K</option><option value="1920">1080p</option><option value="0">Original</option></select></label>
+<label>Frame rate<select id="fps"><option>24</option><option>30</option><option>60</option></select></label></div></section>
+<button class="go" id="go">Export all videos</button>
+<button id="stop" hidden>Cancel export</button>
+</div>
+<p id="msg" role="status">Choose one or more videos to start. Short clips work best.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),say=t=>$('msg').textContent=t;
+const gl=cv.getContext('webgl2',{preserveDrawingBuffer:true}),ok=gl&&gl.getExtension('EXT_color_buffer_float');
+let clips=[],sel=0,busy=false,cancel=false,shared={blur:10,size:3840,fps:30};
+const dl=window.claude?claude.use('downloads'):Promise.resolve(null);
+const VS=`#version 300 es
+out vec2 uv;void main(){uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(uv*2.-1.,0,1);}`;
+function prog(body){const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,'#version 300 es\nprecision highp float;in vec2 uv;out vec4 o;'+body]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);gl.attachShader(p,h)}gl.linkProgram(p);return p}
+let P;
+if(ok)P={
+match:prog(`uniform sampler2D cur,prv,guess;uniform vec2 px;uniform float lod;uniform int R;
+float L(sampler2D s,vec2 p){return dot(textureLod(s,p,lod).rgb,vec3(.3,.6,.1));}
+float A[25];float cost(vec2 d){float c=0.;for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){vec2 q=uv+vec2(x,y)*px;c+=abs(A[(y+2)*5+x+2]-L(prv,q+d));}return c/25.+.0015*length(d/px);}
+void main(){for(int i=0;i<25;i++)A[i]=L(cur,uv+vec2(i%5-2,i/5-2)*px);vec2 g=texture(guess,uv).xy,b=vec2(0);float bc=cost(b);
+for(int y=-R;y<=R;y++)for(int x=-R;x<=R;x++){vec2 d=g+vec2(x,y)*px;float c=cost(d);if(c<bc){bc=c;b=d;}}
+vec2 ex=vec2(px.x,0),ey=vec2(0,px.y);float l=cost(b-ex),r=cost(b+ex),d=cost(b-ey),u=cost(b+ey);
+vec2 s=vec2((l-r)/max(2.*(l+r-2.*bc),1e-4),(d-u)/max(2.*(d+u-2.*bc),1e-4));
+o=vec4(b+clamp(s,-.5,.5)*px,bc,1);}`),
+med:prog(`uniform sampler2D f;uniform vec2 px;void main(){vec3 v[9];int i=0;for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)v[i++]=texture(f,uv+vec2(x,y)*px).xyz;
+float best=1e9;vec3 m=v[4];for(int a=0;a<9;a++){float s=0.;for(int b=0;b<9;b++)s+=distance(v[a].xy,v[b].xy);if(s<best){best=s;m=v[a];}}o=vec4(m,1);}`),
+blur:prog(`uniform sampler2D cur,f;uniform float amt;void main(){vec3 m=texture(f,uv).xyz;vec2 v=m.xy*amt*(1.-smoothstep(.12,.25,m.z));vec3 c=vec3(0);
+int n=int(clamp(ceil(length(v*vec2(textureSize(cur,0)))),1.,128.));for(int i=0;i<n;i++)c+=textureLod(cur,uv+v*((float(i)+.5)/float(n)-.5),0.).rgb;o=vec4(c/float(n),1);}`)};
+function tex(filter){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);for(const[k,v]of[['MIN_FILTER',filter],['MAG_FILTER',gl.LINEAR],['WRAP_S',gl.CLAMP_TO_EDGE],['WRAP_T',gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,gl['TEXTURE_'+k],v);return t}
+function target(w,h){const t=tex(gl.LINEAR);gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA16F,w,h);const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);return{t,f,w,h}}
+let frames,levels=[],zero,dims='';
+function setup(vw,vh){if(dims===vw+'x'+vh)return;dims=vw+'x'+vh;
+(frames||[]).forEach(t=>gl.deleteTexture(t));levels.flat().concat(zero||[]).forEach(x=>{gl.deleteTexture(x.t);gl.deleteFramebuffer(x.f)});
+frames=[tex(gl.LINEAR_MIPMAP_LINEAR),tex(gl.LINEAR_MIPMAP_LINEAR)];zero=target(1,1);
+levels=[64,128,256,512].map(L=>{const k=L/Math.max(vw,vh),w=Math.max(8,Math.round(vw*k)),h=Math.max(8,Math.round(vh*k));return[target(w,h),target(w,h)]})}
+function load(v,i){gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,frames[i]);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,v);gl.generateMipmap(gl.TEXTURE_2D)}
+function draw(p,fb,w,h,texs,u){gl.useProgram(p);gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.viewport(0,0,w,h);
+Object.entries(texs).forEach(([n,t],i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(gl.getUniformLocation(p,n),i)});
+for(const[n,x]of Object.entries(u)){const l=gl.getUniformLocation(p,n);if(Array.isArray(x))gl.uniform2fv(l,x);else if(n==='R')gl.uniform1i(l,x);else gl.uniform1f(l,x)}
+gl.drawArrays(gl.TRIANGLES,0,3)}
+function render(cur,prv,amt,vw){let g=zero;levels.forEach(([a,b],i)=>{draw(P.match,a.f,a.w,a.h,{cur:frames[cur],prv:frames[prv],guess:g.t},{px:[1/a.w,1/a.h],lod:Math.max(0,Math.log2(vw/a.w)),R:i?1:5});draw(P.med,b.f,b.w,b.h,{f:a.t},{px:[1/a.w,1/a.h]});g=b});
+draw(P.blur,null,cv.width,cv.height,{cur:frames[cur],f:g.t},{amt})}
+const seek=(v,t)=>new Promise((res,rej)=>{const to=setTimeout(()=>rej(Error('This video could not be read.')),8000);v.onseeked=()=>{clearTimeout(to);res()};v.currentTime=Math.min(t,Math.max(0,v.duration-.001))});
+function outSize(v,max){const w=v.videoWidth,h=v.videoHeight,k=max?Math.min(max/Math.max(w,h),max*9/16/Math.min(w,h)):1;return[Math.round(w*k/2)*2,Math.round(h*k/2)*2]}
+const cfg=c=>$('same').checked?shared:c.s;
+let pending=false,drawing=false;
+async function preview(){if(busy||!clips[sel])return;if(drawing){pending=true;return}drawing=true;
+try{const c=clips[sel],v=c.v,s=cfg(c);await c.ready;const[w,h]=outSize(v,960);cv.width=w;cv.height=h;setup(v.videoWidth,v.videoHeight);
+const t=Math.max(1/s.fps,$('pos').value*v.duration);await seek(v,t-1/s.fps);load(v,0);await seek(v,t);load(v,1);render(1,0,$('orig').checked?0:s.blur*.06,v.videoWidth)}catch(e){say(e.message||'This video could not be opened.')}
+drawing=false;if(pending){pending=false;preview()}}
+function ui(){$('ed').hidden=!clips.length;const s=clips[sel]?cfg(clips[sel]):shared;$('blur').value=s.blur;$('size').value=s.size;$('fps').value=s.fps;$('bv').textContent=s.blur;
+$('list').replaceChildren(...clips.map((c,i)=>{const li=document.createElement('li'),b=document.createElement('button');b.textContent=c.file.name;if(i===sel)b.className='on';b.onclick=()=>{if(busy)return;sel=i;ui();preview()};li.append(b);
+if(c.out){const d=document.createElement('button');d.textContent='Save';d.onclick=()=>save(c);li.append(d)}return li}))}
+async function save(c){const name=c.file.name.replace(/\.\w+$/,'')+'-blur.mp4',d=await dl;
+try{const fsys=window.Capacitor&&window.Capacitor.Plugins.Filesystem;if(fsys){const path='YELDOD33’s motion blur/'+name;for(let o=0;o<c.out.size;o+=3145728){const data=await new Promise((r,j)=>{const fr=new FileReader();fr.onload=()=>r(fr.result.split(',')[1]);fr.onerror=j;fr.readAsDataURL(c.out.slice(o,o+3145728))});await fsys[o?'appendFile':'writeFile']({path,data,directory:'DOCUMENTS',recursive:true})}say('Saved to Documents/YELDOD33’s motion blur.')}else if(d)await d.save({filename:name,data:c.out});else if(!window.claude){const a=document.createElement('a');a.href=URL.createObjectURL(c.out);a.download=name;a.click()}else say('Saving is not available in this view. Open the app from its own page.')}catch(e){say('Not saved: '+(e.message||e.code)+'. Try 1080p or a shorter clip.')}}
+$('file').onchange=e=>{if(busy)return;if(!ok){say('This device cannot run the blur. Try Chrome or Safari on a newer device.');return}
+for(const file of e.target.files){const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';const ready=new Promise((r,j)=>{v.onloadeddata=r;v.onerror=()=>j(Error('Unsupported video: '+file.name))});ready.catch(()=>{});v.src=URL.createObjectURL(file);v.load();clips.push({file,v,ready,s:{...shared}})}
+e.target.value='';ui();preview()};
+for(const id of['blur','size','fps'])$(id).oninput=()=>{const c=clips[sel];cfg(c)[id]=+$(id).value;c.out=null;if($('same').checked)clips.forEach(x=>x.out=null);ui()};
+$('blur').onchange=$('fps').onchange=$('pos').onchange=$('orig').onchange=preview;
+$('same').onchange=()=>{const c=clips[sel];if($('same').checked)shared={...c.s};else clips.forEach(x=>x.s={...shared});clips.forEach(x=>x.out=null);ui();preview()};
+async function exportClip(c,label){await c.ready;const v=c.v,s=cfg(c),[w,h]=outSize(v,s.size);cv.width=w;cv.height=h;setup(v.videoWidth,v.videoHeight);
+const vc={codec:'avc1.640034',width:w,height:h,framerate:s.fps,bitrate:Math.round(Math.min(5e7,w*h*s.fps*.18))};
+if(!(await VideoEncoder.isConfigSupported(vc)).supported)throw Error('This device cannot encode '+w+'×'+h+'. Choose 1080p.');
+let au=null,ac=null;try{const x=new AudioContext();au=await x.decodeAudioData(await c.file.arrayBuffer());x.close();ac={codec:'mp4a.40.2',sampleRate:au.sampleRate,numberOfChannels:Math.min(2,au.numberOfChannels),bitrate:192000};if(!(await AudioEncoder.isConfigSupported(ac)).supported)au=null}catch(e){au=null}
+const M=Mp4Muxer,mux=new M.Muxer({target:new M.ArrayBufferTarget(),fastStart:'in-memory',video:{codec:'avc',width:w,height:h},...(au?{audio:{codec:'aac',sampleRate:ac.sampleRate,numberOfChannels:ac.numberOfChannels}}:{})});
+let err;const enc=new VideoEncoder({output:(k,m)=>mux.addVideoChunk(k,m),error:e=>err=e});enc.configure(vc);
+const n=Math.max(1,Math.floor(v.duration*s.fps));
+for(let i=0;i<n;i++){if(cancel||err)break;await seek(v,(i+.5)/s.fps);load(v,i%2);if(!i)load(v,1);render(i%2,1-i%2,s.blur*.06,v.videoWidth);
+const f=new VideoFrame(cv,{timestamp:Math.round(i*1e6/s.fps),duration:Math.round(1e6/s.fps)});enc.encode(f,{keyFrame:i%(s.fps*2)===0});f.close();
+while(enc.encodeQueueSize>3&&!err)await new Promise(r=>setTimeout(r,5));say(label+': '+Math.round((i+1)/n*100)+'%')}
+if(err)throw err;await enc.flush();enc.close();if(cancel)return;
+if(au){const a=new AudioEncoder({output:(k,m)=>mux.addAudioChunk(k,m),error:e=>err=e});a.configure(ac);const ch=ac.numberOfChannels,len=Math.min(au.length,Math.floor(n/s.fps*au.sampleRate));
+for(let o=0;o<len;o+=4096){const m=Math.min(4096,len-o),d=new Float32Array(m*ch);for(let k=0;k<ch;k++)d.set(au.getChannelData(k).subarray(o,o+m),k*m);const ad=new AudioData({format:'f32-planar',sampleRate:au.sampleRate,numberOfFrames:m,numberOfChannels:ch,timestamp:Math.round(o/au.sampleRate*1e6),data:d});a.encode(ad);ad.close()}await a.flush();a.close()}
+mux.finalize();c.out=new Blob([mux.target.buffer],{type:'video/mp4'});if(!au)c.silent=true}
+$('go').onclick=async()=>{if(!window.VideoEncoder){say('This browser cannot export video. Try the latest Chrome or Safari.');return}
+busy=true;cancel=false;const lock=x=>{for(const id of['file','go','blur','size','fps','same','pos','orig'])$(id).disabled=x;$('stop').hidden=!x};lock(true);
+while(drawing)await new Promise(r=>setTimeout(r,50));
+let done=0,fail='';for(const[i,c]of clips.entries()){if(cancel)break;try{await exportClip(c,'Exporting '+(i+1)+' of '+clips.length);if(c.out){done++;await save(c)}}catch(e){fail=c.file.name+': '+e.message}ui()}
+busy=false;lock(false);say((cancel?'Export cancelled. ':done+' exported. If a video did not save, tap Save next to it. ')+(clips.some(c=>c.silent)?'Some have no audio. ':'')+fail)};
+$('stop').onclick=()=>cancel=true;
+</script></body></html>

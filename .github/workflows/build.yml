@@ -18,8 +18,14 @@ jobs:
           npm init -y
           npm install @capacitor/core@7 @capacitor/android@7 @capacitor/filesystem@7
           npm install -D @capacitor/cli@7
-          npx cap init "YELDOD33’s motion blur" com.yeldod33.motionblur --web-dir www
+          npx cap init "YELDOD33’S MOTION BLUR" com.yeldod33.motionblur --web-dir www
           npx cap add android
+          if [ -f icon.png ]; then
+            mkdir assets
+            cp icon.png assets/logo.png
+            npm install -D @capacitor/assets@3
+            npx capacitor-assets generate --android
+          fi
           npx cap sync
           cd android
           ./gradlew assembleDebug

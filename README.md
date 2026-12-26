@@ -19,5 +19,9 @@ Add smooth, motion-tracked blur to your videos on Android.
 
 Videos save to `Documents/YELDOD33’s motion blur`.
 
+## Known limitations
+
+Exporting can be slow, so give it some time to finish before closing the app.
+
 ## Credits
 Made by YELDOD33 with help from Claude, an AI model by Anthropic.

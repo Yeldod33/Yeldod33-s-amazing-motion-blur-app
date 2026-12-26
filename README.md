@@ -13,7 +13,7 @@ Add smooth, motion-tracked blur to your videos on Android.
 - Preview with a playhead
 
 ## Install
-1. Download the APK from [Releases](https://github.com/OWNER/REPO/releases)..
+1. Download the APK from [Releases](https://github.com/OWNER/REPO/releases).
 
 2. Open it and allow installation.
 

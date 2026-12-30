@@ -1,0 +1,232 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: |
+          mkdir www
+          cp index.html www/
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/android@7 @capacitor/filesystem@7
+          npm install -D @capacitor/cli@7
+          npx cap init "YELDOD33’S MOTION BLUR" com.yeldod33.motionblur --web-dir www
+          npm install mp4-muxer@5.1.3
+          cp node_modules/mp4-muxer/build/mp4-muxer.js www/
+          sed -i 's|https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/||' www/index.html
+          npx cap add android
+          if [ -f icon.png ]; then
+            mkdir assets
+            cp icon.png assets/logo.png
+            npm install -D @capacitor/assets@3
+            npx capacitor-assets generate --android
+          fi
+
+          # background export and notifications
+          J=android/app/src/main/java/com/yeldod33/motionblur
+          mkdir -p android/app/src/main/res/raw
+          python3 -c "import re,base64;s=open('www/index.html',encoding='utf-8').read();open('android/app/src/main/res/raw/cheer.mp3','wb').write(base64.b64decode(re.search(r'window.CHEER=\"([^\"]+)',s).group(1)))"
+          cat > $J/MainActivity.java <<'EOF'
+          package com.yeldod33.motionblur;
+
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle state) {
+                  registerPlugin(BackgroundPlugin.class);
+                  super.onCreate(state);
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      getBridge().getWebView().setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                  }
+              }
+          }
+          EOF
+          cat > $J/BackgroundPlugin.java <<'EOF'
+          package com.yeldod33.motionblur;
+
+          import android.app.NotificationManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "Background")
+          public class BackgroundPlugin extends Plugin {
+              private boolean exporting = false;
+              private boolean visible = true;
+
+              private NotificationManager manager() {
+                  return (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+              }
+
+              private void stopWork() {
+                  try {
+                      getContext().startService(new Intent(getContext(), ExportService.class).setAction("stop"));
+                  } catch (Exception e) {
+                      getContext().stopService(new Intent(getContext(), ExportService.class));
+                  }
+              }
+
+              // the progress notification exists only while the app is off screen
+              @Override
+              protected void handleOnStop() {
+                  super.handleOnStop();
+                  visible = false;
+                  if (exporting) {
+                      try {
+                          ContextCompat.startForegroundService(getContext(), new Intent(getContext(), ExportService.class));
+                      } catch (Exception e) {
+                          android.util.Log.w("Background", e);
+                      }
+                  }
+              }
+
+              @Override
+              protected void handleOnStart() {
+                  super.handleOnStart();
+                  visible = true;
+                  stopWork();
+                  manager().cancel(1);
+                  manager().cancel(2);
+              }
+
+              @PluginMethod
+              public void start(PluginCall call) {
+                  if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(getContext(), "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                      getActivity().requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 7);
+                  }
+                  exporting = true;
+                  manager().cancel(2);
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void progress(PluginCall call) {
+                  if (!visible) {
+                      manager().notify(1, ExportService.build(getContext(), "work", "Exporting your videos", call.getString("text", ""), call.getInt("percent", 0)));
+                  }
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void finish(PluginCall call) {
+                  exporting = false;
+                  stopWork();
+                  manager().cancel(1);
+                  if (!visible && !call.getBoolean("cancelled", false)) {
+                      String channel = call.getBoolean("cheer", false) ? "done_cheer" : "done";
+                      manager().notify(2, ExportService.build(getContext(), channel, "Export finished", call.getString("text", ""), -1));
+                  }
+                  call.resolve();
+              }
+          }
+          EOF
+          cat > $J/ExportService.java <<'EOF'
+          package com.yeldod33.motionblur;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.media.AudioAttributes;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.IBinder;
+          import android.os.PowerManager;
+          import androidx.core.app.NotificationCompat;
+
+          public class ExportService extends Service {
+              private PowerManager.WakeLock lock;
+
+              static Notification build(Context c, String channel, String title, String text, int percent) {
+                  boolean cheer = channel.equals("done_cheer");
+                  boolean done = channel.startsWith("done");
+                  Uri sound = Uri.parse("android.resource://" + c.getPackageName() + "/" + R.raw.cheer);
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+                      int level = done ? NotificationManager.IMPORTANCE_DEFAULT : NotificationManager.IMPORTANCE_LOW;
+                      NotificationChannel ch = new NotificationChannel(channel, cheer ? "Export finished (cheer)" : done ? "Export finished" : "Export progress", level);
+                      if (cheer) ch.setSound(sound, new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+                      nm.createNotificationChannel(ch);
+                  }
+                  Intent open = c.getPackageManager().getLaunchIntentForPackage(c.getPackageName());
+                  PendingIntent tap = PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE);
+                  NotificationCompat.Builder b = new NotificationCompat.Builder(c, channel)
+                      .setSmallIcon(done ? android.R.drawable.stat_sys_download_done : android.R.drawable.stat_sys_download)
+                      .setContentTitle(title)
+                      .setContentText(text)
+                      .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                      .setContentIntent(tap);
+                  if (cheer && Build.VERSION.SDK_INT < 26) b.setSound(sound);
+                  if (percent >= 0) b.setProgress(100, percent, false).setOngoing(true).setOnlyAlertOnce(true);
+                  else b.setAutoCancel(true);
+                  return b.build();
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int id) {
+                  if (intent != null && "stop".equals(intent.getAction())) {
+                      stopForeground(true);
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  Notification n = build(this, "work", "Exporting your videos", "Starting", 0);
+                  if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                  else startForeground(1, n);
+                  if (lock == null) {
+                      lock = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motionblur:export");
+                      lock.acquire(6 * 60 * 60 * 1000L);
+                  }
+                  return START_NOT_STICKY;
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (lock != null && lock.isHeld()) lock.release();
+                  super.onDestroy();
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+          }
+          EOF
+          python3 - <<'EOF'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          perms = ''.join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in
+              ['FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK'])
+          s = s.replace('<application', perms + '    <application', 1)
+          s = s.replace('</application>', '    <service android:name=".ExportService" android:exported="false" android:foregroundServiceType="dataSync" />\n    </application>', 1)
+          open(p, 'w').write(s)
+          EOF
+
+          npx cap sync
+          cd android
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: motion-blur-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

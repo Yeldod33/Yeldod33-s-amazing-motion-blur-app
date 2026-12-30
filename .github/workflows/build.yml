@@ -84,7 +84,7 @@ jobs:
                   }
               }
 
-              // the progress notification exists only while the app is off screen
+              // the background notice exists only while the app is off screen
               @Override
               protected void handleOnStop() {
                   super.handleOnStop();
@@ -119,9 +119,6 @@ jobs:
 
               @PluginMethod
               public void progress(PluginCall call) {
-                  if (!visible) {
-                      manager().notify(1, ExportService.build(getContext(), "work", "Exporting your videos", call.getString("text", ""), call.getInt("percent", 0)));
-                  }
                   call.resolve();
               }
 
@@ -130,9 +127,9 @@ jobs:
                   exporting = false;
                   stopWork();
                   manager().cancel(1);
-                  if (!visible && !call.getBoolean("cancelled", false)) {
+                  if (!visible && !call.getBoolean("cancelled", false) && call.getInt("saved", 0) > 0) {
                       String channel = call.getBoolean("cheer", false) ? "done_cheer" : "done";
-                      manager().notify(2, ExportService.build(getContext(), channel, "Export finished", call.getString("text", ""), -1));
+                      manager().notify(2, ExportService.build(getContext(), channel, "Video saved", call.getString("text", ""), -1));
                   }
                   call.resolve();
               }
@@ -165,8 +162,8 @@ jobs:
                   Uri sound = Uri.parse("android.resource://" + c.getPackageName() + "/" + R.raw.cheer);
                   if (Build.VERSION.SDK_INT >= 26) {
                       NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-                      int level = done ? NotificationManager.IMPORTANCE_DEFAULT : NotificationManager.IMPORTANCE_LOW;
-                      NotificationChannel ch = new NotificationChannel(channel, cheer ? "Export finished (cheer)" : done ? "Export finished" : "Export progress", level);
+                      int level = done ? NotificationManager.IMPORTANCE_DEFAULT : NotificationManager.IMPORTANCE_MIN;
+                      NotificationChannel ch = new NotificationChannel(channel, cheer ? "Export finished (cheer)" : done ? "Export finished" : "Background work", level);
                       if (cheer) ch.setSound(sound, new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
                       nm.createNotificationChannel(ch);
                   }
@@ -179,7 +176,7 @@ jobs:
                       .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
                       .setContentIntent(tap);
                   if (cheer && Build.VERSION.SDK_INT < 26) b.setSound(sound);
-                  if (percent >= 0) b.setProgress(100, percent, false).setOngoing(true).setOnlyAlertOnce(true);
+                  if (percent >= 0) b.setOngoing(true).setSilent(true).setPriority(NotificationCompat.PRIORITY_MIN);
                   else b.setAutoCancel(true);
                   return b.build();
               }
@@ -191,7 +188,7 @@ jobs:
                       stopSelf();
                       return START_NOT_STICKY;
                   }
-                  Notification n = build(this, "work", "Exporting your videos", "Starting", 0);
+                  Notification n = build(this, "quiet", "Working in the background", "", 0);
                   if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
                   else startForeground(1, n);
                   if (lock == null) {
